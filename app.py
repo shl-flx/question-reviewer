@@ -1,19 +1,15 @@
-
-
 import streamlit as st
 import json
 import os
+import pandas as pd
 from datetime import datetime
 from pathlib import Path
-
 
 DATA_FILE = "Yellow_file_with_topics.json"
 DB_FILE = "feedback.db"  
 
-
 DATABASE_URL = os.environ.get("DATABASE_URL")
 USE_POSTGRES = DATABASE_URL is not None
-
 
 
 
@@ -22,7 +18,6 @@ def get_db_connection():
     if USE_POSTGRES:
         import psycopg2
         from psycopg2.extras import RealDictCursor
-        
         
         db_url = DATABASE_URL
         if db_url.startswith("postgres://"):
@@ -38,7 +33,7 @@ def get_db_connection():
 
 
 def init_db():
-    
+    """Create the feedback table if it doesn't exist."""
     conn = get_db_connection()
     cur = conn.cursor()
     
@@ -73,7 +68,7 @@ def init_db():
 
 
 def load_feedback(qid):
-    
+    """Load feedback for a specific question. Returns dict or None."""
     conn = get_db_connection()
     cur = conn.cursor()
     
@@ -94,7 +89,7 @@ def load_feedback(qid):
 
 
 def save_feedback(qid, illogical_question, wrong_options, has_topic_issues, notes, topics):
-    
+    """Save or update feedback for a question."""
     conn = get_db_connection()
     cur = conn.cursor()
     
@@ -140,7 +135,7 @@ def save_feedback(qid, illogical_question, wrong_options, has_topic_issues, note
 
 
 def get_all_reviewed_qids():
-    
+    """Get set of all reviewed question IDs."""
     conn = get_db_connection()
     cur = conn.cursor()
     cur.execute("SELECT qid FROM feedback")
@@ -151,7 +146,7 @@ def get_all_reviewed_qids():
 
 
 def get_stats():
-    
+    """Get review statistics."""
     conn = get_db_connection()
     cur = conn.cursor()
     
@@ -178,6 +173,28 @@ def get_stats():
     }
 
 
+def fetch_feedback_df(limit=None):
+    """Fetch feedback table as a pandas DataFrame."""
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    sql = "SELECT * FROM feedback ORDER BY reviewed_at DESC"
+    if limit:
+        if USE_POSTGRES:
+            sql += " LIMIT %s"
+            cur.execute(sql, (limit,))
+        else:
+            sql += " LIMIT ?"
+            cur.execute(sql, (limit,))
+    else:
+        cur.execute(sql)
+
+    rows = cur.fetchall()
+    cur.close()
+    conn.close()
+
+    return pd.DataFrame([dict(r) for r in rows])
+
 
 
 def load_questions():
@@ -190,7 +207,6 @@ def load_questions():
         if q.get("topic_labels") and q["topic_labels"].get("qid")
     ]
     return questions
-
 
 
 
@@ -242,20 +258,16 @@ def get_all_topics(question):
 
 
 
-
 def main():
     st.set_page_config(page_title="Topic Label Review", layout="wide")
     st.title("Topic Label Review")
     
-
     if USE_POSTGRES:
         st.caption("🐘 Connected to PostgreSQL")
     else:
         st.caption("📁 Using local SQLite")
 
-
     init_db()
-
 
     questions = load_questions()
     
@@ -263,7 +275,6 @@ def main():
         st.error(f"No questions with topic labels found in {DATA_FILE}")
         return
     
-
     reviewed_qids = get_all_reviewed_qids()
 
     if "current_index" not in st.session_state:
@@ -311,6 +322,34 @@ def main():
             if st.button("Next →", disabled=(st.session_state.current_index >= len(questions) - 1)):
                 st.session_state.current_index += 1
                 st.rerun()
+        
+        st.divider()
+        with st.expander("📦 View & Export Feedback", expanded=False):
+            limit = st.number_input("Rows to load (0 = all)", min_value=0, value=100, step=50)
+            df = fetch_feedback_df(limit=None if limit == 0 else int(limit))
+
+            st.write(f"**Rows:** {len(df)}")
+            
+            if not df.empty:
+                st.dataframe(df, use_container_width=True)
+
+                csv_bytes = df.to_csv(index=False).encode("utf-8")
+                st.download_button(
+                    "⬇️ Download CSV",
+                    data=csv_bytes,
+                    file_name="feedback_export.csv",
+                    mime="text/csv",
+                )
+
+                json_bytes = df.to_json(orient="records", indent=2).encode("utf-8")
+                st.download_button(
+                    "⬇️ Download JSON",
+                    data=json_bytes,
+                    file_name="feedback_export.json",
+                    mime="application/json",
+                )
+            else:
+                st.caption("No feedback recorded yet.")
 
     idx = st.session_state.current_index
     question = questions[idx]
