@@ -3,26 +3,24 @@ import json
 import os
 import pandas as pd
 from datetime import datetime
-from pathlib import Path
+import streamlit.components.v1 as components
 
 DATA_FILE = "Yellow_file_with_topics.json"
-DB_FILE = "feedback.db"  
+DB_FILE = "feedback.db"
 
 DATABASE_URL = os.environ.get("DATABASE_URL")
 USE_POSTGRES = DATABASE_URL is not None
 
 
-
 def get_db_connection():
-    """Create database connection (PostgreSQL on Heroku, SQLite locally)."""
     if USE_POSTGRES:
         import psycopg2
         from psycopg2.extras import RealDictCursor
-        
+
         db_url = DATABASE_URL
         if db_url.startswith("postgres://"):
             db_url = db_url.replace("postgres://", "postgresql://", 1)
-        
+
         conn = psycopg2.connect(db_url, cursor_factory=RealDictCursor)
         return conn
     else:
@@ -33,54 +31,37 @@ def get_db_connection():
 
 
 def init_db():
-    """Create the feedback table if it doesn't exist."""
     conn = get_db_connection()
     cur = conn.cursor()
-    
-    if USE_POSTGRES:
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS feedback (
-                qid TEXT PRIMARY KEY,
-                illogical_question INTEGER DEFAULT 0,
-                wrong_options INTEGER DEFAULT 0,
-                has_topic_issues INTEGER DEFAULT 0,
-                notes TEXT DEFAULT '',
-                topics TEXT DEFAULT '[]',
-                reviewed_at TEXT
-            )
-        """)
-    else:
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS feedback (
-                qid TEXT PRIMARY KEY,
-                illogical_question INTEGER DEFAULT 0,
-                wrong_options INTEGER DEFAULT 0,
-                has_topic_issues INTEGER DEFAULT 0,
-                notes TEXT DEFAULT '',
-                topics TEXT DEFAULT '[]',
-                reviewed_at TEXT
-            )
-        """)
-    
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS feedback (
+            qid TEXT PRIMARY KEY,
+            illogical_question INTEGER DEFAULT 0,
+            wrong_options INTEGER DEFAULT 0,
+            has_topic_issues INTEGER DEFAULT 0,
+            notes TEXT DEFAULT '',
+            topics TEXT DEFAULT '[]',
+            reviewed_at TEXT
+        )
+    """)
     conn.commit()
     cur.close()
     conn.close()
 
 
 def load_feedback(qid):
-    """Load feedback for a specific question. Returns dict or None."""
     conn = get_db_connection()
     cur = conn.cursor()
-    
+
     if USE_POSTGRES:
         cur.execute("SELECT * FROM feedback WHERE qid = %s", (qid,))
     else:
         cur.execute("SELECT * FROM feedback WHERE qid = ?", (qid,))
-    
+
     row = cur.fetchone()
     cur.close()
     conn.close()
-    
+
     if row:
         row_dict = dict(row)
         row_dict["topics"] = json.loads(row_dict["topics"])
@@ -89,13 +70,13 @@ def load_feedback(qid):
 
 
 def save_feedback(qid, illogical_question, wrong_options, has_topic_issues, notes, topics):
-    """Save or update feedback for a question."""
     conn = get_db_connection()
     cur = conn.cursor()
-    
+    reviewed_at = datetime.now().isoformat()
+
     if USE_POSTGRES:
         cur.execute("""
-            INSERT INTO feedback 
+            INSERT INTO feedback
             (qid, illogical_question, wrong_options, has_topic_issues, notes, topics, reviewed_at)
             VALUES (%s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (qid) DO UPDATE SET
@@ -112,11 +93,11 @@ def save_feedback(qid, illogical_question, wrong_options, has_topic_issues, note
             has_topic_issues,
             notes,
             json.dumps(topics),
-            datetime.now().isoformat()
+            reviewed_at
         ))
     else:
         cur.execute("""
-            INSERT OR REPLACE INTO feedback 
+            INSERT OR REPLACE INTO feedback
             (qid, illogical_question, wrong_options, has_topic_issues, notes, topics, reviewed_at)
             VALUES (?, ?, ?, ?, ?, ?, ?)
         """, (
@@ -126,16 +107,16 @@ def save_feedback(qid, illogical_question, wrong_options, has_topic_issues, note
             has_topic_issues,
             notes,
             json.dumps(topics),
-            datetime.now().isoformat()
+            reviewed_at
         ))
-    
+
     conn.commit()
     cur.close()
     conn.close()
+    return reviewed_at
 
 
 def get_all_reviewed_qids():
-    """Get set of all reviewed question IDs."""
     conn = get_db_connection()
     cur = conn.cursor()
     cur.execute("SELECT qid FROM feedback")
@@ -146,35 +127,27 @@ def get_all_reviewed_qids():
 
 
 def get_stats():
-    """Get review statistics."""
     conn = get_db_connection()
     cur = conn.cursor()
-    
+
     cur.execute("SELECT COUNT(*) as count FROM feedback")
     row = cur.fetchone()
-    total_reviewed = row["count"] if row else 0
-    
+    total_reviewed = int(row["count"]) if row else 0
+
     cur.execute("""
-        SELECT COUNT(*) as count FROM feedback 
+        SELECT COUNT(*) as count FROM feedback
         WHERE illogical_question = 1 OR wrong_options = 1 OR has_topic_issues = 1
     """)
     row = cur.fetchone()
-    has_issues = row["count"] if row else 0
-    
-    clean = total_reviewed - has_issues
-    
+    has_issues = int(row["count"]) if row else 0
+
     cur.close()
     conn.close()
-    
-    return {
-        "reviewed": total_reviewed,
-        "has_issues": has_issues,
-        "clean": clean
-    }
+
+    return {"reviewed": total_reviewed, "has_issues": has_issues, "clean": total_reviewed - has_issues}
 
 
 def fetch_feedback_df(limit=None):
-    """Fetch feedback table as a pandas DataFrame."""
     conn = get_db_connection()
     cur = conn.cursor()
 
@@ -196,12 +169,10 @@ def fetch_feedback_df(limit=None):
     return pd.DataFrame([dict(r) for r in rows])
 
 
-
 def load_questions():
-    """Load questions from JSON, filter to only those with topic labels."""
     with open(DATA_FILE, "r", encoding="utf-8") as f:
         data = json.load(f)
-    
+
     questions = [
         q for q in data.get("questions", [])
         if q.get("topic_labels") and q["topic_labels"].get("qid")
@@ -209,9 +180,7 @@ def load_questions():
     return questions
 
 
-
 def get_correct_answers(question):
-    """Get correct answer(s) from correct_answers_from_flags, fallback to correct_answer."""
     flags = question.get("correct_answers_from_flags", [])
     if flags:
         return flags
@@ -220,12 +189,10 @@ def get_correct_answers(question):
 
 
 def get_review_status(qid, reviewed_qids):
-    """Return status symbol: ✓ (reviewed) or ? (not reviewed)."""
     return "✓" if qid in reviewed_qids else "?"
 
 
 def find_first_unreviewed(questions, reviewed_qids):
-    """Find index of first unreviewed question, or 0 if all reviewed."""
     for i, q in enumerate(questions):
         qid = q["topic_labels"]["qid"]
         if qid not in reviewed_qids:
@@ -234,10 +201,9 @@ def find_first_unreviewed(questions, reviewed_qids):
 
 
 def get_all_topics(question):
-    """Extract all topics (primary + secondary) from a question."""
     topic_labels = question.get("topic_labels", {})
     topics = []
-    
+
     for t in topic_labels.get("primary_topics", []):
         topics.append({
             "id": t.get("id", ""),
@@ -245,7 +211,7 @@ def get_all_topics(question):
             "type": "primary",
             "needs_review": 0
         })
-    
+
     for t in topic_labels.get("secondary_topics", []):
         topics.append({
             "id": t.get("id", ""),
@@ -253,83 +219,76 @@ def get_all_topics(question):
             "type": "secondary",
             "needs_review": 0
         })
-    
+
     return topics
 
+
+def scroll_to_top():
+    components.html(
+        """
+        <script>
+        window.scrollTo(0, 0);
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
 
 
 def main():
     st.set_page_config(page_title="Topic Label Review", layout="wide")
     st.title("Topic Label Review")
-    
+
     if USE_POSTGRES:
         st.caption("🐘 Connected to PostgreSQL")
     else:
         st.caption("📁 Using local SQLite")
 
     init_db()
-
     questions = load_questions()
-    
+
     if not questions:
         st.error(f"No questions with topic labels found in {DATA_FILE}")
         return
-    
+
+    if "saving_now" not in st.session_state:
+        st.session_state.saving_now = False
+
     reviewed_qids = get_all_reviewed_qids()
 
     if "current_index" not in st.session_state:
         st.session_state.current_index = find_first_unreviewed(questions, reviewed_qids)
 
+    idx = st.session_state.current_index
+    question = questions[idx]
+    qid = question["topic_labels"]["qid"]
+
+    existing_feedback = load_feedback(qid)
+    saved_ts = None
+    if existing_feedback and existing_feedback.get("reviewed_at"):
+        saved_ts = existing_feedback["reviewed_at"]
+    elif st.session_state.get("last_saved_qid") == qid and st.session_state.get("last_saved_at"):
+        saved_ts = st.session_state["last_saved_at"]
+
+    if saved_ts:
+        st.success(f"Saved: {saved_ts}", icon="✅")
+
     with st.sidebar:
         st.header("Navigation")
-        
+
         stats = get_stats()
-        
         st.metric("Progress", f"{stats['reviewed']} / {len(questions)}")
         st.caption(f"✓ Clean: {stats['clean']}  |  ⚠ Issues: {stats['has_issues']}")
-        
+
         if len(questions) > 0:
-            st.progress(stats['reviewed'] / len(questions))
-        
-        st.divider()
-        
-        options = []
-        for i, q in enumerate(questions):
-            qid = q["topic_labels"]["qid"]
-            status = get_review_status(qid, reviewed_qids)
-            label = f"{i+1}. {qid} [{status}]"
-            options.append(label)
-        
-        selected = st.selectbox(
-            "Jump to question:",
-            options,
-            index=st.session_state.current_index
-        )
-        
-        selected_index = options.index(selected)
-        if selected_index != st.session_state.current_index:
-            st.session_state.current_index = selected_index
-            st.rerun()
-        
-        st.divider()
-        
-        col1, col2 = st.columns(2)
-        with col1:
-            if st.button("← Prev", disabled=(st.session_state.current_index == 0)):
-                st.session_state.current_index -= 1
-                st.rerun()
-        with col2:
-            if st.button("Next →", disabled=(st.session_state.current_index >= len(questions) - 1)):
-                st.session_state.current_index += 1
-                st.rerun()
-        
-        st.divider()
+            st.progress(stats["reviewed"] / len(questions))
+
         with st.expander("📦 View & Export Feedback", expanded=False):
             limit = st.number_input("Rows to load (0 = all)", min_value=0, value=100, step=50)
             df = fetch_feedback_df(limit=None if limit == 0 else int(limit))
 
             st.write(f"**Rows:** {len(df)}")
-            
+
             if not df.empty:
                 st.dataframe(df, use_container_width=True)
 
@@ -351,19 +310,42 @@ def main():
             else:
                 st.caption("No feedback recorded yet.")
 
-    idx = st.session_state.current_index
-    question = questions[idx]
-    qid = question["topic_labels"]["qid"]
-    
+        st.divider()
+
+        options = []
+        for i, q in enumerate(questions):
+            qid_i = q["topic_labels"]["qid"]
+            status = get_review_status(qid_i, reviewed_qids)
+            options.append(f"{i+1}. {qid_i} [{status}]")
+
+        selected = st.selectbox("Jump to question:", options, index=st.session_state.current_index)
+        selected_index = options.index(selected)
+        if selected_index != st.session_state.current_index:
+            st.session_state.current_index = selected_index
+            st.rerun()
+
+        st.divider()
+
+        col1, col2 = st.columns(2)
+        with col1:
+            if st.button("← Prev", disabled=(st.session_state.current_index == 0)):
+                st.session_state.current_index -= 1
+                scroll_to_top()
+                st.rerun()
+        with col2:
+            if st.button("Next →", disabled=(st.session_state.current_index >= len(questions) - 1)):
+                st.session_state.current_index += 1
+                scroll_to_top()
+                st.rerun()
+
     page_num = question.get("page", "?")
     q_num = question.get("number", "?")
     st.subheader(f"Question {q_num} (Page {page_num})")
-    
     st.markdown(f"**{question.get('question_text', 'No question text')}**")
-    
+
     choices = question.get("choices", [])
     correct_answers = get_correct_answers(question)
-    
+
     if choices:
         st.markdown("---")
         for choice in choices:
@@ -373,75 +355,70 @@ def main():
                 st.markdown(f"**{text}** ✓")
             else:
                 st.markdown(f"{text}")
-        
-        st.markdown(f"**Correct Answer(s):** {', '.join(correct_answers)}")
+        if correct_answers:
+            st.markdown(f"**Correct Answer(s):** {', '.join(correct_answers)}")
     else:
         st.caption("(No choices for this question)")
-    
+
     st.markdown("---")
     st.subheader("LLM Topic Labels")
-    
-    topic_labels = question.get("topic_labels", {})
-    
-    existing_feedback = load_feedback(qid)
-    
+
     if existing_feedback:
         topics_data = existing_feedback["topics"]
     else:
         topics_data = get_all_topics(question)
-    
+
     updated_topics = []
-    
     for i, topic in enumerate(topics_data):
         col1, col2 = st.columns([1, 4])
-        
+
         with col1:
             needs_review = st.checkbox(
                 "Needs Review",
                 value=bool(topic.get("needs_review", 0)),
                 key=f"topic_{qid}_{i}"
             )
-        
+
         with col2:
             topic_type = topic.get("type", "").capitalize()
             st.markdown(f"**{topic.get('id', '?')}** - {topic.get('label', '?')} *({topic_type})*")
-        
+
         updated_topics.append({
             "id": topic.get("id", ""),
             "label": topic.get("label", ""),
             "type": topic.get("type", ""),
             "needs_review": 1 if needs_review else 0
         })
-    
+
     if not topics_data:
         st.caption("(No topics assigned)")
-    
+
+    topic_labels = question.get("topic_labels", {})
     confidence = topic_labels.get("confidence", "?")
     st.markdown(f"**Confidence:** {confidence}")
-    
+
     rationale = topic_labels.get("rationale", "")
     if rationale:
         st.markdown(f"**Rationale:** {rationale}")
-    
+
     st.markdown("---")
     st.subheader("Question Flags")
-    
+
     col1, col2 = st.columns(2)
-    
     with col1:
         illogical = st.checkbox(
             "Illogical Question",
             value=bool(existing_feedback["illogical_question"]) if existing_feedback else False,
             key=f"illogical_{qid}"
         )
-    
+
     with col2:
         wrong_opts = st.checkbox(
             "Wrong Options",
             value=bool(existing_feedback["wrong_options"]) if existing_feedback else False,
             key=f"wrong_opts_{qid}"
         )
-    
+
     st.markdown("---")
     notes = st.text_area(
         "Notes (optional):",
@@ -449,41 +426,42 @@ def main():
         placeholder="Add any comments or suggested corrections...",
         key=f"notes_{qid}"
     )
-    
+
     st.markdown("---")
-    
     has_topic_issues = 1 if any(t.get("needs_review") for t in updated_topics) else 0
-    
+
+    def do_save(advance_next):
+        if st.session_state.saving_now:
+            return
+
+        st.session_state.saving_now = True
+        reviewed_at = save_feedback(
+            qid=qid,
+            illogical_question=1 if illogical else 0,
+            wrong_options=1 if wrong_opts else 0,
+            has_topic_issues=has_topic_issues,
+            notes=notes,
+            topics=updated_topics
+        )
+        st.session_state.last_saved_qid = qid
+        st.session_state.last_saved_at = reviewed_at
+
+        if advance_next and idx < len(questions) - 1:
+            st.session_state.current_index = idx + 1
+
+        st.session_state.saving_now = False
+        scroll_to_top()
+        st.rerun()
+
     col1, col2, col3 = st.columns([1, 1, 2])
-    
+
     with col1:
-        if st.button("💾 Save & Next", type="primary", use_container_width=True):
-            save_feedback(
-                qid=qid,
-                illogical_question=1 if illogical else 0,
-                wrong_options=1 if wrong_opts else 0,
-                has_topic_issues=has_topic_issues,
-                notes=notes,
-                topics=updated_topics
-            )
-            
-            if idx < len(questions) - 1:
-                st.session_state.current_index = idx + 1
-            
-            st.rerun()
-    
+        if st.button("💾 Save & Next", type="primary", use_container_width=True, disabled=st.session_state.saving_now):
+            do_save(True)
+
     with col2:
-        if st.button("💾 Save", use_container_width=True):
-            save_feedback(
-                qid=qid,
-                illogical_question=1 if illogical else 0,
-                wrong_options=1 if wrong_opts else 0,
-                has_topic_issues=has_topic_issues,
-                notes=notes,
-                topics=updated_topics
-            )
-            st.success("Saved!")
-            st.rerun()
+        if st.button("💾 Save", use_container_width=True, disabled=st.session_state.saving_now):
+            do_save(False)
 
 
 if __name__ == "__main__":
