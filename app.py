@@ -12,7 +12,15 @@ DATABASE_URL = os.environ.get("DATABASE_URL")
 USE_POSTGRES = DATABASE_URL is not None
 
 
+# =============================================================================
+# Database Functions
+# =============================================================================
+
 def get_db_connection():
+    """
+    Get database connection. For production Postgres usage at scale,
+    consider using connection pooling (e.g., psycopg2.pool.SimpleConnectionPool).
+    """
     if USE_POSTGRES:
         import psycopg2
         from psycopg2.extras import RealDictCursor
@@ -169,6 +177,10 @@ def fetch_feedback_df(limit=None):
     return pd.DataFrame([dict(r) for r in rows])
 
 
+# =============================================================================
+# Question Helpers
+# =============================================================================
+
 def load_questions():
     with open(DATA_FILE, "r", encoding="utf-8") as f:
         data = json.load(f)
@@ -223,20 +235,106 @@ def get_all_topics(question):
     return topics
 
 
-def scroll_to_top():
+# =============================================================================
+# Session State & Scroll Management
+# =============================================================================
+
+def init_session_state():
+    """Initialize all session state variables upfront."""
+    defaults = {
+        "current_index": None,  # Will be set after loading questions
+        "saving_now": False,
+        "needs_scroll_top": False,
+        "last_saved_qid": None,
+        "last_saved_at": None,
+    }
+    for key, default_value in defaults.items():
+        if key not in st.session_state:
+            st.session_state[key] = default_value
+
+
+def request_scroll_top():
+    """Request a scroll to top on the next rerun."""
+    st.session_state.needs_scroll_top = True
+
+
+def apply_scroll_top_if_needed():
+    """
+    Apply scroll to top if requested. Call this early in main().
+    Uses multiple fallback selectors for compatibility across Streamlit versions.
+    """
+    if not st.session_state.needs_scroll_top:
+        return
+
+    st.session_state.needs_scroll_top = False
+
     components.html(
         """
         <script>
-        window.scrollTo(0, 0);
+        (function() {
+            const d = window.parent.document;
+            const selectors = [
+                '[data-testid="stAppViewContainer"]',
+                '[data-testid="stMain"]',
+                'section.main',
+                'div.block-container'
+            ];
+
+            for (const sel of selectors) {
+                const el = d.querySelector(sel);
+                if (el) {
+                    el.scrollTop = 0;
+                }
+            }
+
+            // Additional fallbacks
+            try { d.documentElement.scrollTop = 0; } catch(e) {}
+            try { d.body.scrollTop = 0; } catch(e) {}
+            try { window.parent.scrollTo(0, 0); } catch(e) {}
+        })();
         </script>
         """,
         height=0,
-        width=0,
+        width=0
     )
 
 
+# =============================================================================
+# Navigation Actions
+# =============================================================================
+
+def navigate_to(index):
+    """Navigate to a specific question index."""
+    st.session_state.current_index = index
+    request_scroll_top()
+    st.rerun()
+
+
+def navigate_prev():
+    """Navigate to previous question."""
+    if st.session_state.current_index > 0:
+        navigate_to(st.session_state.current_index - 1)
+
+
+def navigate_next(max_index):
+    """Navigate to next question."""
+    if st.session_state.current_index < max_index:
+        navigate_to(st.session_state.current_index + 1)
+
+
+# =============================================================================
+# Main Application
+# =============================================================================
+
 def main():
     st.set_page_config(page_title="Topic Label Review", layout="wide")
+
+    # Initialize session state before anything else
+    init_session_state()
+
+    # Apply scroll if it was requested on previous run
+    apply_scroll_top_if_needed()
+
     st.title("Topic Label Review")
 
     if USE_POSTGRES:
@@ -251,12 +349,11 @@ def main():
         st.error(f"No questions with topic labels found in {DATA_FILE}")
         return
 
-    if "saving_now" not in st.session_state:
-        st.session_state.saving_now = False
-
+    max_index = len(questions) - 1
     reviewed_qids = get_all_reviewed_qids()
 
-    if "current_index" not in st.session_state:
+    # Set initial index if not set
+    if st.session_state.current_index is None:
         st.session_state.current_index = find_first_unreviewed(questions, reviewed_qids)
 
     idx = st.session_state.current_index
@@ -264,15 +361,20 @@ def main():
     qid = question["topic_labels"]["qid"]
 
     existing_feedback = load_feedback(qid)
+
+    # Determine saved timestamp to display
     saved_ts = None
     if existing_feedback and existing_feedback.get("reviewed_at"):
         saved_ts = existing_feedback["reviewed_at"]
-    elif st.session_state.get("last_saved_qid") == qid and st.session_state.get("last_saved_at"):
-        saved_ts = st.session_state["last_saved_at"]
+    elif st.session_state.last_saved_qid == qid and st.session_state.last_saved_at:
+        saved_ts = st.session_state.last_saved_at
 
     if saved_ts:
         st.success(f"Saved: {saved_ts}", icon="✅")
 
+    # -------------------------------------------------------------------------
+    # Sidebar
+    # -------------------------------------------------------------------------
     with st.sidebar:
         st.header("Navigation")
 
@@ -312,6 +414,7 @@ def main():
 
         st.divider()
 
+        # Question selector
         options = []
         for i, q in enumerate(questions):
             qid_i = q["topic_labels"]["qid"]
@@ -321,23 +424,22 @@ def main():
         selected = st.selectbox("Jump to question:", options, index=st.session_state.current_index)
         selected_index = options.index(selected)
         if selected_index != st.session_state.current_index:
-            st.session_state.current_index = selected_index
-            st.rerun()
+            navigate_to(selected_index)
 
         st.divider()
 
+        # Prev/Next buttons in sidebar
         col1, col2 = st.columns(2)
         with col1:
-            if st.button("← Prev", disabled=(st.session_state.current_index == 0)):
-                st.session_state.current_index -= 1
-                scroll_to_top()
-                st.rerun()
+            if st.button("← Prev", disabled=(idx == 0), key="sidebar_prev"):
+                navigate_prev()
         with col2:
-            if st.button("Next →", disabled=(st.session_state.current_index >= len(questions) - 1)):
-                st.session_state.current_index += 1
-                scroll_to_top()
-                st.rerun()
+            if st.button("Next →", disabled=(idx >= max_index), key="sidebar_next"):
+                navigate_next(max_index)
 
+    # -------------------------------------------------------------------------
+    # Main Content
+    # -------------------------------------------------------------------------
     page_num = question.get("page", "?")
     q_num = question.get("number", "?")
     st.subheader(f"Question {q_num} (Page {page_num})")
@@ -360,6 +462,9 @@ def main():
     else:
         st.caption("(No choices for this question)")
 
+    # -------------------------------------------------------------------------
+    # Topic Labels Section
+    # -------------------------------------------------------------------------
     st.markdown("---")
     st.subheader("LLM Topic Labels")
 
@@ -401,6 +506,9 @@ def main():
     if rationale:
         st.markdown(f"**Rationale:** {rationale}")
 
+    # -------------------------------------------------------------------------
+    # Question Flags
+    # -------------------------------------------------------------------------
     st.markdown("---")
     st.subheader("Question Flags")
 
@@ -419,6 +527,9 @@ def main():
             key=f"wrong_opts_{qid}"
         )
 
+    # -------------------------------------------------------------------------
+    # Notes
+    # -------------------------------------------------------------------------
     st.markdown("---")
     notes = st.text_area(
         "Notes (optional):",
@@ -427,10 +538,13 @@ def main():
         key=f"notes_{qid}"
     )
 
+    # -------------------------------------------------------------------------
+    # Action Buttons
+    # -------------------------------------------------------------------------
     st.markdown("---")
     has_topic_issues = 1 if any(t.get("needs_review") for t in updated_topics) else 0
 
-    def do_save(advance_next):
+    def do_save(advance_next=False):
         if st.session_state.saving_now:
             return
 
@@ -446,22 +560,40 @@ def main():
         st.session_state.last_saved_qid = qid
         st.session_state.last_saved_at = reviewed_at
 
-        if advance_next and idx < len(questions) - 1:
+        if advance_next and idx < max_index:
             st.session_state.current_index = idx + 1
 
         st.session_state.saving_now = False
-        scroll_to_top()
+        request_scroll_top()
         st.rerun()
 
-    col1, col2, col3 = st.columns([1, 1, 2])
+    col1, col2, col3 = st.columns([1, 1, 1])
 
     with col1:
-        if st.button("💾 Save & Next", type="primary", use_container_width=True, disabled=st.session_state.saving_now):
-            do_save(True)
+        if st.button(
+            "💾 Save & Next",
+            type="primary",
+            use_container_width=True,
+            disabled=st.session_state.saving_now
+        ):
+            do_save(advance_next=True)
 
     with col2:
-        if st.button("💾 Save", use_container_width=True, disabled=st.session_state.saving_now):
-            do_save(False)
+        if st.button(
+            "💾 Save",
+            use_container_width=True,
+            disabled=st.session_state.saving_now
+        ):
+            do_save(advance_next=False)
+
+    with col3:
+        if st.button(
+            "Next →",
+            use_container_width=True,
+            disabled=(idx >= max_index),
+            key="bottom_next"
+        ):
+            navigate_next(max_index)
 
 
 if __name__ == "__main__":
